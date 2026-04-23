@@ -1,54 +1,72 @@
 /**
- * @fileoverview Platform Fee Calculator for StatBook
+ * @fileoverview StatBook Platform Fee Calculator
+ * Reads fee config from environment variables.
+ * Works on BOTH server and client side.
  *
- * StatBook charges a platform fee ON TOP of the service fee.
- * Hospitals and Labs keep 100% of their fee.
- * Fee type and value are read ONLY from environment variables.
- * NEVER hardcode fee values in any other file.
- *
- * @module lib/platformFee
+ * @module platformFee
+ */
+
+/**
+ * @typedef {Object} PlatformFeeConfig
+ * @property {'percentage' | 'fixed'} type - Fee type
+ * @property {number} value - Fee value (percent or flat ₹)
  */
 
 /**
  * @typedef {Object} FeeBreakdown
- * @property {number} baseAmount    - The doctor/lab fee (in ₹)
- * @property {number} platformFee   - The StatBook platform fee (in ₹)
- * @property {number} totalAmount   - Total amount user must pay (in ₹)
- * @property {string} feeType       - "percentage" or "fixed"
- * @property {number} feeValue      - The configured fee value
- * @property {string} feeLabel      - Human-readable fee label e.g. "2.5%" or "₹25"
+ * @property {number} baseFee - Original doctor/lab fee in ₹
+ * @property {number} platformFee - StatBook platform fee in ₹
+ * @property {number} totalAmount - Total user pays in ₹
+ * @property {'percentage' | 'fixed'} feeType - How fee was calculated
+ * @property {number} feeValue - The configured fee value
  */
 
 /**
- * Reads platform fee config from environment variables.
+ * Safely reads platform fee config from environment.
+ * Works on both server (process.env) and client (NEXT_PUBLIC_ vars).
  *
- * @returns {{ type: string, value: number }} Fee configuration
- * @throws {Error} If env vars are missing or invalid
- *
- * @example
- * const config = getPlatformFeeConfig();
- * // { type: "percentage", value: 2.5 }
+ * @returns {PlatformFeeConfig} Fee configuration object
+ * @throws {Error} If neither server nor client env vars are set
  */
 export function getPlatformFeeConfig() {
-  const type = process.env.PLATFORM_FEE_TYPE;
-  const rawValue = process.env.PLATFORM_FEE_VALUE;
+  // ── Try client-safe NEXT_PUBLIC_ variables first ──────────────
+  // These work in both server AND client components
+  const publicType = process.env.NEXT_PUBLIC_PLATFORM_FEE_TYPE;
+  const publicValue = process.env.NEXT_PUBLIC_PLATFORM_FEE_VALUE;
 
+  // ── Fall back to server-only variables (API routes, Server Components) ──
+  const serverType = process.env.PLATFORM_FEE_TYPE;
+  const serverValue = process.env.PLATFORM_FEE_VALUE;
+
+  // ── Pick whichever is available ───────────────────────────────
+  const type = publicType || serverType;
+  const rawValue = publicValue || serverValue;
+
+  // ── Validate ──────────────────────────────────────────────────
   if (!type || !rawValue) {
     throw new Error(
-      "[StatBook] PLATFORM_FEE_TYPE and PLATFORM_FEE_VALUE must be set in .env"
+      "[StatBook] Platform fee env vars missing. " +
+        "Add NEXT_PUBLIC_PLATFORM_FEE_TYPE and NEXT_PUBLIC_PLATFORM_FEE_VALUE to .env"
     );
   }
 
   if (type !== "percentage" && type !== "fixed") {
     throw new Error(
-      "[StatBook] PLATFORM_FEE_TYPE must be either 'percentage' or 'fixed'"
+      `[StatBook] PLATFORM_FEE_TYPE must be "percentage" or "fixed". Got: "${type}"`
     );
   }
 
   const value = parseFloat(rawValue);
+
   if (isNaN(value) || value < 0) {
     throw new Error(
-      "[StatBook] PLATFORM_FEE_VALUE must be a valid non-negative number"
+      `[StatBook] PLATFORM_FEE_VALUE must be a positive number. Got: "${rawValue}"`
+    );
+  }
+
+  if (type === "percentage" && value > 100) {
+    throw new Error(
+      `[StatBook] PLATFORM_FEE_VALUE percentage cannot exceed 100. Got: ${value}`
     );
   }
 
@@ -56,40 +74,25 @@ export function getPlatformFeeConfig() {
 }
 
 /**
- * Calculates the complete fee breakdown for a booking.
- * Rounds all amounts to 2 decimal places.
+ * Calculates the platform fee for a given base amount.
  *
- * @param {number} baseAmount - The base service fee in ₹ (doctor fee or lab test price)
- * @returns {FeeBreakdown} Complete fee breakdown object
- *
- * @example
- * // With PLATFORM_FEE_TYPE=percentage and PLATFORM_FEE_VALUE=2.5
- * const breakdown = calculateFee(500);
- * // {
- * //   baseAmount: 500,
- * //   platformFee: 12.50,
- * //   totalAmount: 512.50,
- * //   feeType: "percentage",
- * //   feeValue: 2.5,
- * //   feeLabel: "2.5%"
- * // }
+ * @param {number} baseAmount - Doctor fee or lab test price in ₹
+ * @returns {FeeBreakdown} Complete fee breakdown
  *
  * @example
- * // With PLATFORM_FEE_TYPE=fixed and PLATFORM_FEE_VALUE=25
- * const breakdown = calculateFee(500);
- * // {
- * //   baseAmount: 500,
- * //   platformFee: 25,
- * //   totalAmount: 525,
- * //   feeType: "fixed",
- * //   feeValue: 25,
- * //   feeLabel: "₹25"
- * // }
+ * // Percentage mode (2.5%)
+ * calculateFee(500)
+ * // → { baseFee: 500, platformFee: 12.50, totalAmount: 512.50, ... }
+ *
+ * @example
+ * // Fixed mode (₹25 flat)
+ * calculateFee(500)
+ * // → { baseFee: 500, platformFee: 25, totalAmount: 525, ... }
  */
 export function calculateFee(baseAmount) {
   if (typeof baseAmount !== "number" || isNaN(baseAmount) || baseAmount < 0) {
     throw new Error(
-      "[StatBook] calculateFee requires a valid non-negative number as baseAmount"
+      `[StatBook] calculateFee expects a positive number. Got: ${baseAmount}`
     );
   }
 
@@ -98,56 +101,77 @@ export function calculateFee(baseAmount) {
   let platformFee = 0;
 
   if (type === "percentage") {
+    // e.g., 2.5% of ₹500 = ₹12.50
     platformFee = (baseAmount * value) / 100;
-  } else if (type === "fixed") {
+  } else {
+    // Fixed flat fee e.g., ₹25
     platformFee = value;
   }
 
-  // Round to 2 decimal places
+  // Round to 2 decimal places (paise precision)
   platformFee = Math.round(platformFee * 100) / 100;
   const totalAmount = Math.round((baseAmount + platformFee) * 100) / 100;
 
   return {
-    baseAmount,
+    baseFee: baseAmount,
     platformFee,
     totalAmount,
     feeType: type,
     feeValue: value,
-    feeLabel: type === "percentage" ? `${value}%` : `₹${value}`,
   };
 }
 
 /**
- * Returns a user-friendly string explaining the platform fee.
- * Used in booking confirmations and UI tooltips.
+ * Calculates fee for multiple items (e.g., lab cart with multiple tests).
  *
- * @param {number} baseAmount - Base service fee in ₹
- * @returns {string} Human-readable fee description
+ * @param {number[]} amounts - Array of base amounts in ₹
+ * @returns {FeeBreakdown} Combined fee breakdown for all items
  *
  * @example
- * const desc = getFeeDescription(500);
- * // "StatBook platform fee: ₹12.50 (2.5% of ₹500)"
+ * calculateMultipleFees([200, 350, 150])
+ * // → { baseFee: 700, platformFee: 17.50, totalAmount: 717.50, ... }
  */
-export function getFeeDescription(baseAmount) {
-  const { baseAmount: base, platformFee, feeLabel } = calculateFee(baseAmount);
-  const { type } = getPlatformFeeConfig();
-
-  if (type === "percentage") {
-    return `StatBook platform fee: ₹${platformFee} (${feeLabel} of ₹${base})`;
+export function calculateMultipleFees(amounts) {
+  if (!Array.isArray(amounts) || amounts.length === 0) {
+    throw new Error("[StatBook] calculateMultipleFees expects a non-empty array");
   }
-  return `StatBook platform fee: ₹${platformFee} (flat fee)`;
+
+  const totalBase = amounts.reduce((sum, amt) => sum + amt, 0);
+  return calculateFee(totalBase);
 }
 
 /**
- * Calculates only the platform fee amount without full breakdown.
- * Convenience function for simple use cases.
+ * Returns a human-readable fee label for display in UI.
  *
- * @param {number} baseAmount - Base service fee in ₹
- * @returns {number} Platform fee amount in ₹
+ * @returns {string} e.g., "2.5% platform fee" or "₹25 flat platform fee"
  *
  * @example
- * const fee = getPlatformFeeAmount(500); // 12.50
+ * getFeeLabel() // → "2.5% platform fee"
  */
-export function getPlatformFeeAmount(baseAmount) {
-  return calculateFee(baseAmount).platformFee;
+export function getFeeLabel() {
+  try {
+    const { type, value } = getPlatformFeeConfig();
+    if (type === "percentage") {
+      return `${value}% platform fee`;
+    }
+    return `₹${value} flat platform fee`;
+  } catch {
+    return "Platform fee applied";
+  }
+}
+
+/**
+ * Safe version of calculateFee — returns null instead of throwing.
+ * Useful in client components where env might not be loaded yet.
+ *
+ * @param {number} baseAmount - Base fee in ₹
+ * @returns {FeeBreakdown | null} Fee breakdown or null on error
+ */
+export function calculateFeeSafe(baseAmount) {
+  try {
+    return calculateFee(baseAmount);
+  } catch (err) {
+    console.warn("[StatBook] calculateFeeSafe failed:", err.message);
+    return null;
+  }
 }

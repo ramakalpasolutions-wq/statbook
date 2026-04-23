@@ -2,47 +2,41 @@
  * @fileoverview User Hospitals API
  * GET /api/user/hospitals
  * Returns active hospitals with doctor counts for user browsing.
+ * PUBLIC — No login required. Guests can browse hospitals.
+ * StatBook — Your Health, Instantly Booked
  */
 
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { verifyToken, extractToken } from "@/lib/auth";
 
 export async function GET(request) {
   try {
-    const token = extractToken(request);
-    const payload = verifyToken(token);
-    if (!payload || payload.role !== "user") {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized" },
-        { status: 401 }
-      );
-    }
-
     const { searchParams } = new URL(request.url);
-    const search = searchParams.get("search") ?? "";
-    const city = searchParams.get("city") ?? "";
-    const state = searchParams.get("state") ?? "";
-    const type = searchParams.get("type") ?? "";
-    const onlineOnly = searchParams.get("onlineOnly") === "true";
+    const search         = searchParams.get("search")         ?? "";
+    const city           = searchParams.get("city")           ?? "";
+    const state          = searchParams.get("state")          ?? "";
+    const type           = searchParams.get("type")           ?? "";
+    const onlineOnly     = searchParams.get("onlineOnly")     === "true";
     const specialization = searchParams.get("specialization") ?? "";
-    const limit = parseInt(searchParams.get("limit") ?? "20");
-    const page = parseInt(searchParams.get("page") ?? "1");
+    const limit          = parseInt(searchParams.get("limit") ?? "20");
+    const page           = parseInt(searchParams.get("page")  ?? "1");
+    const status         = searchParams.get("status")         ?? "active";
 
-    const where = { status: "active" };
+    // ── Build filter ──────────────────────────────────────────────────────
+    const where = { status };
 
     if (search) {
       where.OR = [
-        { name: { contains: search, mode: "insensitive" } },
-        { city: { contains: search, mode: "insensitive" } },
+        { name:  { contains: search, mode: "insensitive" } },
+        { city:  { contains: search, mode: "insensitive" } },
         { state: { contains: search, mode: "insensitive" } },
-        { type: { contains: search, mode: "insensitive" } },
+        { type:  { contains: search, mode: "insensitive" } },
       ];
     }
 
-    if (city) where.city = { contains: city, mode: "insensitive" };
-    if (state) where.state = state;
-    if (type) where.type = type;
+    if (city)       where.city         = { contains: city, mode: "insensitive" };
+    if (state)      where.state        = state;
+    if (type)       where.type         = type;
     if (onlineOnly) where.onlineConsult = true;
 
     // Filter by specialization (via doctors relation)
@@ -50,18 +44,19 @@ export async function GET(request) {
       where.doctors = {
         some: {
           specializations: { has: specialization },
-          status: "active",
+          status:          "active",
         },
       };
     }
 
     const skip = (page - 1) * limit;
 
+    // ── Fetch hospitals ───────────────────────────────────────────────────
     const [hospitals, total] = await Promise.all([
       prisma.hospital.findMany({
         where,
         orderBy: { lastActiveAt: "desc" },
-        take: limit,
+        take:    limit,
         skip,
         include: {
           _count: {
@@ -70,17 +65,17 @@ export async function GET(request) {
             },
           },
           doctors: {
-            where: { status: "active" },
+            where:  { status: "active" },
             select: {
-              id: true,
-              name: true,
+              id:              true,
+              name:            true,
               specializations: true,
               consultationFee: true,
-              experience: true,
-              photo: true,
-              dutyType: true,
-              dutyStart: true,
-              dutyEnd: true,
+              experience:      true,
+              photo:           true,
+              dutyType:        true,
+              dutyStart:       true,
+              dutyEnd:         true,
             },
             take: 10,
           },
@@ -89,29 +84,30 @@ export async function GET(request) {
       prisma.hospital.count({ where }),
     ]);
 
+    // ── Sanitize — remove sensitive fields ────────────────────────────────
     const sanitized = hospitals.map((h) => ({
-      id: h.id,
-      hospitalId: h.hospitalId,
-      name: h.name,
-      address: h.address,
-      city: h.city,
-      district: h.district,
-      state: h.state,
-      type: h.type,
-      logo: h.logo,
+      id:            h.id,
+      hospitalId:    h.hospitalId,
+      name:          h.name,
+      address:       h.address,
+      city:          h.city,
+      district:      h.district,
+      state:         h.state,
+      type:          h.type,
+      logo:          h.logo,
       onlineConsult: h.onlineConsult,
-      timings: h.timings,
-      locationLink: h.locationLink,
-      description: h.description,
-      facilities: h.facilities,
-      website: h.website,
-      _count: h._count,
-      doctors: h.doctors,
+      timings:       h.timings,
+      locationLink:  h.locationLink,
+      description:   h.description,
+      facilities:    h.facilities,
+      website:       h.website,
+      _count:        h._count,
+      doctors:       h.doctors,
     }));
 
     return NextResponse.json({
-      success: true,
-      hospitals: sanitized,
+      success:    true,
+      hospitals:  sanitized,
       total,
       page,
       totalPages: Math.ceil(total / limit),

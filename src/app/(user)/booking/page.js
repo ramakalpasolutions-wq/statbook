@@ -2,6 +2,10 @@
  * @fileoverview User Booking Page
  * Multi-step booking: Slot → Patient → Review → Payment
  * StatBook — Your Health, Instantly Booked
+ *
+ * FIXES:
+ * 1. Date sent to API as "YYYY-MM-DD" not ISO string (timezone fix)
+ * 2. Slots fetch also uses local date string (timezone fix)
  */
 
 "use client";
@@ -10,14 +14,47 @@ import { useState, useEffect, useCallback, Suspense } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  ChevronLeft, ChevronRight, Calendar, Clock,
-  User, CreditCard, CheckCircle2, AlertCircle,
-  Stethoscope, Building2, Laptop, IndianRupee,
-  Plus, RefreshCw, Shield, Zap,
+  ChevronLeft,
+  ChevronRight,
+  Calendar,
+  Clock,
+  User,
+  CheckCircle2,
+  AlertCircle,
+  Building2,
+  Laptop,
+  Plus,
+  RefreshCw,
+  Shield,
+  Zap,
 } from "lucide-react";
 import { formatDate, formatCurrency } from "@/lib/utils";
 import { generateSlots } from "@/lib/slots";
 import { calculateFee } from "@/lib/platformFee";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TIMEZONE HELPER
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Converts a JS Date object to "YYYY-MM-DD" string using LOCAL date parts.
+ * This avoids the UTC shift bug where toISOString() returns the previous day.
+ *
+ * @param {Date} date
+ * @returns {string} e.g. "2026-04-25"
+ *
+ * @example
+ * // In India (IST = UTC+5:30):
+ * new Date("2026-04-25").toISOString()  → "2026-04-24T18:30:00.000Z" ❌
+ * toLocalDateString(new Date("2026-04-25")) → "2026-04-25" ✅
+ */
+function toLocalDateString(date) {
+  if (!date) return null;
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
 
 // ── Animation Variants ────────────────────────────────────────────────────────
 
@@ -28,37 +65,39 @@ const pageVariants = {
 
 const stepVariants = {
   enterFromRight: { x: 60, opacity: 0 },
-  enterFromLeft: { x: -60, opacity: 0 },
+  enterFromLeft:  { x: -60, opacity: 0 },
   center: { x: 0, opacity: 1, transition: { duration: 0.3, ease: "easeOut" } },
-  exitToLeft: { x: -60, opacity: 0, transition: { duration: 0.25 } },
-  exitToRight: { x: 60, opacity: 0, transition: { duration: 0.25 } },
+  exitToLeft:  { x: -60, opacity: 0, transition: { duration: 0.25 } },
+  exitToRight: { x: 60,  opacity: 0, transition: { duration: 0.25 } },
 };
-
-// ── Step Indicator ────────────────────────────────────────────────────────────
 
 const STEPS = [
   { label: "Date & Slot", icon: Calendar },
-  { label: "Patient", icon: User },
-  { label: "Review", icon: CheckCircle2 },
+  { label: "Patient",     icon: User },
+  { label: "Review",      icon: CheckCircle2 },
 ];
+
+// ─────────────────────────────────────────────────────────────────────────────
+// STEP INDICATOR
+// ─────────────────────────────────────────────────────────────────────────────
 
 function StepIndicator({ currentStep }) {
   return (
     <div className="flex items-center justify-center gap-0 mb-8">
       {STEPS.map((step, i) => {
-        const isDone = i < currentStep;
+        const isDone   = i < currentStep;
         const isActive = i === currentStep;
         return (
           <div key={step.label} className="flex items-center">
             <div className="flex flex-col items-center">
               <motion.div
-                className={`w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold transition-all duration-300 ${
-                  isDone
+                className={`
+                  w-10 h-10 rounded-full flex items-center justify-center
+                  text-sm font-bold transition-all duration-300
+                  ${isDone || isActive
                     ? "text-white"
-                    : isActive
-                    ? "text-white"
-                    : "text-slate-400 border-2 border-slate-200"
-                }`}
+                    : "text-slate-400 border-2 border-slate-200"}
+                `}
                 style={
                   isDone
                     ? { background: "linear-gradient(135deg, #10B981, #059669)" }
@@ -69,21 +108,16 @@ function StepIndicator({ currentStep }) {
                 animate={isActive ? { scale: [1, 1.08, 1] } : { scale: 1 }}
                 transition={{ duration: 0.3 }}
               >
-                {isDone ? (
-                  <CheckCircle2 size={18} />
-                ) : (
-                  <step.icon size={16} />
-                )}
+                {isDone ? <CheckCircle2 size={18} /> : <step.icon size={16} />}
               </motion.div>
-              <p
-                className={`text-[10px] font-semibold mt-1.5 whitespace-nowrap ${
-                  isActive
-                    ? "text-sky-600"
-                    : isDone
-                    ? "text-emerald-600"
-                    : "text-slate-400"
-                }`}
-              >
+              <p className={`
+                text-[10px] font-semibold mt-1.5 whitespace-nowrap
+                ${isActive
+                  ? "text-sky-600"
+                  : isDone
+                  ? "text-emerald-600"
+                  : "text-slate-400"}
+              `}>
                 {step.label}
               </p>
             </div>
@@ -102,13 +136,21 @@ function StepIndicator({ currentStep }) {
   );
 }
 
-// ── Slot Picker ───────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// SLOT PICKER
+// ─────────────────────────────────────────────────────────────────────────────
 
-function SlotPicker({ selectedDate, selectedSlot, slots, isDayUnavailable, onDateChange, onSlotSelect }) {
+function SlotPicker({
+  selectedDate,
+  selectedSlot,
+  slots,
+  isDayUnavailable,
+  onDateChange,
+  onSlotSelect,
+}) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
-  // Build next 14 days
   const dateOptions = Array.from({ length: 14 }, (_, i) => {
     const d = new Date(today);
     d.setDate(today.getDate() + i);
@@ -117,16 +159,21 @@ function SlotPicker({ selectedDate, selectedSlot, slots, isDayUnavailable, onDat
 
   return (
     <div>
-      {/* Date selector */}
       <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
         Select Date
       </p>
-      <div className="flex gap-2 overflow-x-auto pb-2 mb-5" style={{ scrollbarWidth: "none" }}>
+
+      {/* ── Date strip ──────────────────────────────────────────────────── */}
+      <div
+        className="flex gap-2 overflow-x-auto pb-2 mb-5"
+        style={{ scrollbarWidth: "none" }}
+      >
         {dateOptions.map((date) => {
           const isSelected =
             selectedDate &&
             date.toDateString() === selectedDate.toDateString();
-          const isToday = date.toDateString() === new Date().toDateString();
+          const isToday =
+            date.toDateString() === new Date().toDateString();
 
           return (
             <motion.button
@@ -134,35 +181,34 @@ function SlotPicker({ selectedDate, selectedSlot, slots, isDayUnavailable, onDat
               whileHover={{ scale: 1.04 }}
               whileTap={{ scale: 0.97 }}
               onClick={() => onDateChange(date)}
-              className={`flex-shrink-0 flex flex-col items-center px-3.5 py-3 rounded-2xl border-2 transition-all min-w-[64px] ${
-                isSelected
+              className={`
+                flex-shrink-0 flex flex-col items-center px-3.5 py-3
+                rounded-2xl border-2 transition-all min-w-[64px]
+                ${isSelected
                   ? "border-sky-500 text-white shadow-lg"
-                  : "border-slate-200 text-slate-700 hover:border-sky-300"
-              }`}
+                  : "border-slate-200 text-slate-700 hover:border-sky-300"}
+              `}
               style={
                 isSelected
-                  ? {
-                      background:
-                        "linear-gradient(135deg, #0EA5E9, #0284C7)",
-                    }
+                  ? { background: "linear-gradient(135deg, #0EA5E9, #0284C7)" }
                   : {}
               }
             >
-              <span
-                className={`text-[10px] font-bold uppercase ${
-                  isSelected ? "text-sky-100" : "text-slate-400"
-                }`}
-              >
-                {isToday ? "Today" : date.toLocaleDateString("en-IN", { weekday: "short" })}
+              <span className={`
+                text-[10px] font-bold uppercase
+                ${isSelected ? "text-sky-100" : "text-slate-400"}
+              `}>
+                {isToday
+                  ? "Today"
+                  : date.toLocaleDateString("en-IN", { weekday: "short" })}
               </span>
               <span className="text-lg font-bold leading-tight">
                 {date.getDate()}
               </span>
-              <span
-                className={`text-[10px] font-semibold ${
-                  isSelected ? "text-sky-100" : "text-slate-400"
-                }`}
-              >
+              <span className={`
+                text-[10px] font-semibold
+                ${isSelected ? "text-sky-100" : "text-slate-400"}
+              `}>
                 {date.toLocaleDateString("en-IN", { month: "short" })}
               </span>
             </motion.button>
@@ -170,7 +216,7 @@ function SlotPicker({ selectedDate, selectedSlot, slots, isDayUnavailable, onDat
         })}
       </div>
 
-      {/* Time slots */}
+      {/* ── Time slots ───────────────────────────────────────────────────── */}
       {selectedDate && (
         <div>
           <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
@@ -188,8 +234,8 @@ function SlotPicker({ selectedDate, selectedSlot, slots, isDayUnavailable, onDat
                   Doctor Unavailable
                 </p>
                 <p className="text-red-500 text-xs mt-0.5">
-                  The doctor has marked this date as unavailable. Please
-                  select a different date.
+                  The doctor has marked this date as unavailable.
+                  Please select a different date.
                 </p>
               </div>
             </div>
@@ -204,6 +250,8 @@ function SlotPicker({ selectedDate, selectedSlot, slots, isDayUnavailable, onDat
             <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
               {slots.map((slot) => {
                 const isSelected = selectedSlot === slot.slot;
+                const remaining  = slot.remaining ?? (6 - slot.booked);
+
                 return (
                   <motion.button
                     key={slot.slot}
@@ -211,45 +259,46 @@ function SlotPicker({ selectedDate, selectedSlot, slots, isDayUnavailable, onDat
                     whileTap={slot.available ? { scale: 0.97 } : {}}
                     onClick={() => slot.available && onSlotSelect(slot.slot)}
                     disabled={!slot.available}
-                    className={`relative flex flex-col items-center py-2.5 px-2 rounded-xl border-2 text-xs font-semibold transition-all ${
-                      isSelected
+                    className={`
+                      relative flex flex-col items-center py-2.5 px-2
+                      rounded-xl border-2 text-xs font-semibold transition-all
+                      ${isSelected
                         ? "border-sky-500 text-white"
-                        : slot.isFull
+                        : slot.isFull || slot.isPast
                         ? "border-slate-100 bg-slate-50 text-slate-300 cursor-not-allowed"
-                        : slot.isPast
-                        ? "border-slate-100 bg-slate-50 text-slate-300 cursor-not-allowed"
-                        : "border-slate-200 text-slate-700 hover:border-sky-300 hover:bg-sky-50"
-                    }`}
+                        : "border-slate-200 text-slate-700 hover:border-sky-300 hover:bg-sky-50"}
+                    `}
                     style={
                       isSelected
-                        ? {
-                            background:
-                              "linear-gradient(135deg, #0EA5E9, #0284C7)",
-                          }
+                        ? { background: "linear-gradient(135deg, #0EA5E9, #0284C7)" }
                         : {}
                     }
                   >
+                    {/* Time label */}
                     {slot.slot}
-                    {slot.isFull && (
+
+                    {/* Status badge */}
+                    {slot.isFull ? (
                       <span
                         className="text-[8px] font-bold mt-0.5"
                         style={{ color: "#EF4444" }}
                       >
                         FULL
                       </span>
-                    )}
-                    {slot.isPast && !slot.isFull && (
+                    ) : slot.isPast ? (
                       <span className="text-[8px] font-bold mt-0.5 text-slate-400">
                         PAST
                       </span>
-                    )}
-                    {slot.available && (
-                      <span
-                        className={`text-[8px] font-bold mt-0.5 ${
-                          isSelected ? "text-sky-100" : "text-emerald-500"
-                        }`}
-                      >
-                        {6 - slot.booked} left
+                    ) : (
+                      <span className={`
+                        text-[8px] font-bold mt-0.5
+                        ${isSelected
+                          ? "text-sky-100"
+                          : remaining <= 2
+                          ? "text-amber-500"
+                          : "text-emerald-500"}
+                      `}>
+                        {remaining} left
                       </span>
                     )}
                   </motion.button>
@@ -263,44 +312,59 @@ function SlotPicker({ selectedDate, selectedSlot, slots, isDayUnavailable, onDat
   );
 }
 
-// ── Step 1: Date & Slot ───────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// STEP 1 — Date & Slot
+// ─────────────────────────────────────────────────────────────────────────────
 
 function Step1DateSlot({
-  bookingData, doctor, onUpdate, existingBookings, unavailableDates,
+  bookingData,
+  doctor,
+  onUpdate,
+  existingBookings,
+  unavailableDates,
 }) {
-  const [slots, setSlots] = useState([]);
-  const [isDayUnavailable, setIsDayUnavailable] = useState(false);
+  const [slots,            setSlots]        = useState([]);
+  const [isDayUnavailable, setIsDayUnavail] = useState(false);
 
   useEffect(() => {
     if (!bookingData.date || !doctor) return;
 
-    const { slots: generatedSlots, isDayUnavailable: unavailable } = generateSlots({
-      dutyStart: doctor.dutyStart ?? "09:00",
-      dutyEnd: doctor.dutyEnd ?? "18:00",
-      dutyType: doctor.dutyType ?? "full_day",
-      selectedDate: bookingData.date,
-      existingBookings: existingBookings ?? [],
-      unavailableDates: unavailableDates ?? [],
+    console.log("[Step1] existingBookings:", existingBookings);
+    console.log("[Step1] doctor.dutyStart:", doctor.dutyStart);
+    console.log("[Step1] doctor.dutyEnd:",   doctor.dutyEnd);
+    console.log("[Step1] doctor.dutyType:",  doctor.dutyType);
+
+    const { slots: generatedSlots, isDayUnavailable: unavail } = generateSlots({
+      dutyStart:        doctor.dutyStart  ?? "09:00",
+      dutyEnd:          doctor.dutyEnd    ?? "18:00",
+      dutyType:         doctor.dutyType   ?? "full_day",
+      selectedDate:     bookingData.date,
+      existingBookings: existingBookings  ?? [],
+      unavailableDates: unavailableDates  ?? [],
     });
 
-    setSlots(generatedSlots);
-    setIsDayUnavailable(unavailable);
-
-    // Clear selected slot if day becomes unavailable
-    if (unavailable) {
-      onUpdate({ timeSlot: "" });
+    console.log("[Step1] generatedSlots sample:", generatedSlots.slice(0, 3));
+    const bookedSlot = generatedSlots.find((s) => s.booked > 0);
+    if (bookedSlot) {
+      console.log("[Step1] ✅ Booked slot found:", bookedSlot);
+    } else {
+      console.log("[Step1] ❌ No booked slots in generated output");
     }
+
+    setSlots(generatedSlots);
+    setIsDayUnavail(unavail);
+    if (unavail) onUpdate({ timeSlot: "" });
+
   }, [bookingData.date, doctor, existingBookings, unavailableDates, onUpdate]);
 
   return (
     <div>
       <h2 className="text-lg font-bold text-slate-900 mb-1">
-        Choose Date & Time
+        Choose Date &amp; Time
       </h2>
       <p className="text-slate-500 text-sm mb-6">
         Select a convenient date and available time slot
       </p>
-
       <SlotPicker
         selectedDate={bookingData.date}
         selectedSlot={bookingData.timeSlot}
@@ -313,15 +377,14 @@ function Step1DateSlot({
   );
 }
 
-// ── Step 2: Patient Selection ─────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// STEP 2 — Patient
+// ─────────────────────────────────────────────────────────────────────────────
 
 function Step2Patient({ bookingData, onUpdate, userData }) {
   const [showFamilyForm, setShowFamilyForm] = useState(false);
   const [newMember, setNewMember] = useState({
-    name: "",
-    relation: "",
-    age: "",
-    bloodGroup: "",
+    name: "", relation: "", age: "", bloodGroup: "",
   });
 
   const familyMembers = userData?.familyMembers ?? [];
@@ -335,27 +398,25 @@ function Step2Patient({ bookingData, onUpdate, userData }) {
         Select yourself or a family member
       </p>
 
-      {/* Self option */}
+      {/* ── Self ────────────────────────────────────────────────────────── */}
       <motion.button
         whileHover={{ scale: 1.01 }}
         whileTap={{ scale: 0.99 }}
         onClick={() =>
-          onUpdate({
-            patientName: userData?.name,
-            isForSelf: true,
-          })
+          onUpdate({ patientName: userData?.name, isForSelf: true })
         }
-        className={`w-full flex items-center gap-4 p-4 rounded-2xl border-2 mb-3 transition-all text-left ${
-          bookingData.isForSelf
+        className={`
+          w-full flex items-center gap-4 p-4 rounded-2xl border-2 mb-3
+          transition-all text-left
+          ${bookingData.isForSelf
             ? "border-sky-500 bg-sky-50"
-            : "border-slate-200 hover:border-sky-300"
-        }`}
+            : "border-slate-200 hover:border-sky-300"}
+        `}
       >
         <div
-          className="w-11 h-11 rounded-xl flex items-center justify-center text-white font-bold flex-shrink-0"
-          style={{
-            background: "linear-gradient(135deg, #0EA5E9, #10B981)",
-          }}
+          className="w-11 h-11 rounded-xl flex items-center justify-center
+                     text-white font-bold flex-shrink-0"
+          style={{ background: "linear-gradient(135deg, #0EA5E9, #10B981)" }}
         >
           {userData?.name?.slice(0, 2).toUpperCase() ?? "ME"}
         </div>
@@ -367,79 +428,78 @@ function Step2Patient({ bookingData, onUpdate, userData }) {
             {userData?.phone ?? ""} • Self
           </p>
         </div>
-        <div
-          className={`w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${
-            bookingData.isForSelf
-              ? "border-sky-500 bg-sky-500"
-              : "border-slate-300"
-          }`}
-        >
-          {bookingData.isForSelf && (
-            <CheckCircle2 size={12} color="white" />
-          )}
+        <div className={`
+          w-5 h-5 rounded-full border-2 flex items-center justify-center
+          flex-shrink-0
+          ${bookingData.isForSelf
+            ? "border-sky-500 bg-sky-500"
+            : "border-slate-300"}
+        `}>
+          {bookingData.isForSelf && <CheckCircle2 size={12} color="white" />}
         </div>
       </motion.button>
 
-      {/* Family members */}
+      {/* ── Family members ───────────────────────────────────────────────── */}
       {familyMembers.length > 0 && (
         <div className="space-y-2 mb-4">
           <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
             Family Members
           </p>
-          {familyMembers.map((member, i) => (
-            <motion.button
-              key={i}
-              whileHover={{ scale: 1.01 }}
-              whileTap={{ scale: 0.99 }}
-              onClick={() =>
-                onUpdate({
-                  patientName: member.name,
-                  isForSelf: false,
-                  selectedFamilyIndex: i,
-                })
-              }
-              className={`w-full flex items-center gap-4 p-4 rounded-2xl border-2 transition-all text-left ${
-                !bookingData.isForSelf &&
-                bookingData.selectedFamilyIndex === i
-                  ? "border-sky-500 bg-sky-50"
-                  : "border-slate-200 hover:border-sky-300"
-              }`}
-            >
-              <div
-                className="w-11 h-11 rounded-xl flex items-center justify-center text-white font-bold flex-shrink-0 text-sm"
-                style={{
-                  background: "linear-gradient(135deg, #8B5CF6, #7C3AED)",
-                }}
+          {familyMembers.map((member, i) => {
+            const isSel =
+              !bookingData.isForSelf &&
+              bookingData.selectedFamilyIndex === i;
+            return (
+              <motion.button
+                key={i}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
+                onClick={() =>
+                  onUpdate({
+                    patientName:         member.name,
+                    isForSelf:           false,
+                    selectedFamilyIndex: i,
+                  })
+                }
+                className={`
+                  w-full flex items-center gap-4 p-4 rounded-2xl border-2
+                  transition-all text-left
+                  ${isSel
+                    ? "border-sky-500 bg-sky-50"
+                    : "border-slate-200 hover:border-sky-300"}
+                `}
               >
-                {member.name?.slice(0, 2).toUpperCase()}
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="font-bold text-slate-800">{member.name}</p>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  {member.relation}
-                  {member.age ? ` • Age ${member.age}` : ""}
-                  {member.bloodGroup ? ` • ${member.bloodGroup}` : ""}
-                </p>
-              </div>
-              <div
-                className={`w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${
-                  !bookingData.isForSelf &&
-                  bookingData.selectedFamilyIndex === i
-                    ? "border-sky-500 bg-sky-500"
-                    : "border-slate-300"
-                }`}
-              >
-                {!bookingData.isForSelf &&
-                  bookingData.selectedFamilyIndex === i && (
-                    <CheckCircle2 size={12} color="white" />
-                  )}
-              </div>
-            </motion.button>
-          ))}
+                <div
+                  className="w-11 h-11 rounded-xl flex items-center justify-center
+                             text-white font-bold flex-shrink-0 text-sm"
+                  style={{
+                    background: "linear-gradient(135deg, #8B5CF6, #7C3AED)",
+                  }}
+                >
+                  {member.name?.slice(0, 2).toUpperCase()}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-bold text-slate-800">{member.name}</p>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    {member.relation}
+                    {member.age ? ` • Age ${member.age}` : ""}
+                    {member.bloodGroup ? ` • ${member.bloodGroup}` : ""}
+                  </p>
+                </div>
+                <div className={`
+                  w-5 h-5 rounded-full border-2 flex items-center justify-center
+                  flex-shrink-0
+                  ${isSel ? "border-sky-500 bg-sky-500" : "border-slate-300"}
+                `}>
+                  {isSel && <CheckCircle2 size={12} color="white" />}
+                </div>
+              </motion.button>
+            );
+          })}
         </div>
       )}
 
-      {/* Add family member form */}
+      {/* ── Add family member ────────────────────────────────────────────── */}
       <AnimatePresence>
         {showFamilyForm ? (
           <motion.div
@@ -453,9 +513,9 @@ function Step2Patient({ bookingData, onUpdate, userData }) {
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
               {[
-                { key: "name", label: "Name", placeholder: "Full name" },
-                { key: "relation", label: "Relation", placeholder: "e.g. Spouse, Parent" },
-                { key: "age", label: "Age", placeholder: "Age", type: "number" },
+                { key: "name",       label: "Name",        placeholder: "Full name" },
+                { key: "relation",   label: "Relation",    placeholder: "e.g. Spouse, Parent" },
+                { key: "age",        label: "Age",         placeholder: "Age", type: "number" },
                 { key: "bloodGroup", label: "Blood Group", placeholder: "e.g. A+" },
               ].map((f) => (
                 <div key={f.key}>
@@ -469,7 +529,9 @@ function Step2Patient({ bookingData, onUpdate, userData }) {
                       setNewMember((p) => ({ ...p, [f.key]: e.target.value }))
                     }
                     placeholder={f.placeholder}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-300"
+                    className="w-full px-3 py-2 text-sm border border-slate-200
+                               rounded-xl focus:outline-none focus:ring-2
+                               focus:ring-sky-300"
                   />
                 </div>
               ))}
@@ -477,31 +539,35 @@ function Step2Patient({ bookingData, onUpdate, userData }) {
             <div className="flex gap-2">
               <button
                 onClick={() => setShowFamilyForm(false)}
-                className="flex-1 py-2 rounded-xl text-sm font-semibold border border-slate-200 text-slate-600"
+                className="flex-1 py-2 rounded-xl text-sm font-semibold
+                           border border-slate-200 text-slate-600"
               >
                 Cancel
               </button>
               <button
                 onClick={() => {
                   if (!newMember.name || !newMember.relation) return;
-                  // We'll save to profile in the booking API
                   onUpdate({
                     patientName: newMember.name,
-                    isForSelf: false,
+                    isForSelf:   false,
                     newFamilyMember: {
-                      name: newMember.name,
-                      relation: newMember.relation,
-                      age: newMember.age ? Number(newMember.age) : null,
+                      name:       newMember.name,
+                      relation:   newMember.relation,
+                      age:        newMember.age ? Number(newMember.age) : null,
                       bloodGroup: newMember.bloodGroup || undefined,
                     },
                   });
                   setShowFamilyForm(false);
-                  setNewMember({ name: "", relation: "", age: "", bloodGroup: "" });
+                  setNewMember({
+                    name: "", relation: "", age: "", bloodGroup: "",
+                  });
                 }}
                 className="flex-1 py-2 rounded-xl text-sm font-semibold text-white"
-                style={{ background: "linear-gradient(135deg, #0EA5E9, #0284C7)" }}
+                style={{
+                  background: "linear-gradient(135deg, #0EA5E9, #0284C7)",
+                }}
               >
-                Add & Select
+                Add &amp; Select
               </button>
             </div>
           </motion.div>
@@ -510,7 +576,10 @@ function Step2Patient({ bookingData, onUpdate, userData }) {
             whileHover={{ scale: 1.01 }}
             whileTap={{ scale: 0.99 }}
             onClick={() => setShowFamilyForm(true)}
-            className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl border-2 border-dashed border-slate-300 text-slate-500 hover:border-sky-400 hover:text-sky-600 text-sm font-semibold transition-all mt-3"
+            className="w-full flex items-center justify-center gap-2 py-3
+                       rounded-2xl border-2 border-dashed border-slate-300
+                       text-slate-500 hover:border-sky-400 hover:text-sky-600
+                       text-sm font-semibold transition-all mt-3"
           >
             <Plus size={16} />
             Add Family Member
@@ -518,9 +587,10 @@ function Step2Patient({ bookingData, onUpdate, userData }) {
         )}
       </AnimatePresence>
 
-      {/* Description */}
+      {/* ── Description ──────────────────────────────────────────────────── */}
       <div className="mt-5">
-        <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+        <label className="block text-xs font-bold text-slate-500
+                          uppercase tracking-wider mb-2">
           Describe your symptoms (optional)
         </label>
         <textarea
@@ -528,14 +598,18 @@ function Step2Patient({ bookingData, onUpdate, userData }) {
           onChange={(e) => onUpdate({ description: e.target.value })}
           rows={3}
           placeholder="Brief description of symptoms or reason for visit..."
-          className="w-full px-4 py-3 text-sm border border-slate-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-sky-300 resize-none"
+          className="w-full px-4 py-3 text-sm border border-slate-200
+                     rounded-2xl focus:outline-none focus:ring-2
+                     focus:ring-sky-300 resize-none"
         />
       </div>
     </div>
   );
 }
 
-// ── Step 3: Review ────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// STEP 3 — Review
+// ─────────────────────────────────────────────────────────────────────────────
 
 function Step3Review({ bookingData, doctor, hospital, feeBreakdown }) {
   return (
@@ -548,21 +622,28 @@ function Step3Review({ bookingData, doctor, hospital, feeBreakdown }) {
       </p>
 
       <div className="space-y-4">
-        {/* Hospital & Doctor */}
+        {/* Doctor card */}
         <div
           className="p-4 rounded-2xl"
           style={{
             background: "linear-gradient(135deg, #F0F9FF, #ECFDF5)",
-            border: "1px solid rgba(14,165,233,0.2)",
+            border:     "1px solid rgba(14,165,233,0.2)",
           }}
         >
           <div className="flex items-center gap-3 mb-3">
             <div
-              className="w-12 h-12 rounded-xl overflow-hidden flex items-center justify-center text-white font-bold flex-shrink-0"
-              style={{ background: "linear-gradient(135deg, #0EA5E9, #10B981)" }}
+              className="w-12 h-12 rounded-xl overflow-hidden flex items-center
+                         justify-center text-white font-bold flex-shrink-0"
+              style={{
+                background: "linear-gradient(135deg, #0EA5E9, #10B981)",
+              }}
             >
               {doctor?.photo ? (
-                <img src={doctor.photo} alt={doctor.name} className="w-full h-full object-cover" />
+                <img
+                  src={doctor.photo}
+                  alt={doctor.name}
+                  className="w-full h-full object-cover"
+                />
               ) : (
                 doctor?.name?.slice(0, 2).toUpperCase()
               )}
@@ -580,31 +661,30 @@ function Step3Review({ bookingData, doctor, hospital, feeBreakdown }) {
           </div>
         </div>
 
-        {/* Appointment details */}
+        {/* Detail cards */}
         <div className="grid grid-cols-2 gap-3">
           {[
             {
-              icon: Calendar,
+              icon:  Calendar,
               label: "Date",
               value: bookingData.date
                 ? formatDate(bookingData.date, "long")
                 : "—",
             },
             {
-              icon: Clock,
+              icon:  Clock,
               label: "Time Slot",
               value: bookingData.timeSlot || "—",
             },
             {
               icon: bookingData.type === "online" ? Laptop : Building2,
               label: "Type",
-              value:
-                bookingData.type === "online"
-                  ? "Online Consultation"
-                  : "In-Person Visit",
+              value: bookingData.type === "online"
+                ? "Online Consultation"
+                : "In-Person Visit",
             },
             {
-              icon: User,
+              icon:  User,
               label: "Patient",
               value: bookingData.patientName || "—",
             },
@@ -645,34 +725,37 @@ function Step3Review({ bookingData, doctor, hospital, feeBreakdown }) {
               background: "linear-gradient(135deg, #0F172A, #1E293B)",
             }}
           >
-            <p className="text-slate-400 text-xs font-bold uppercase tracking-wider mb-3">
+            <p className="text-slate-400 text-xs font-bold uppercase
+                          tracking-wider mb-3">
               Payment Breakdown
             </p>
             <div className="space-y-2">
               <div className="flex justify-between text-sm">
                 <span className="text-slate-400">Consultation Fee</span>
                 <span className="text-white font-semibold">
-                  {formatCurrency(feeBreakdown.baseAmount)}
+                  {formatCurrency(feeBreakdown.baseFee)}
                 </span>
               </div>
               <div className="flex justify-between text-sm">
                 <span className="text-slate-400">
-                  Platform Fee ({feeBreakdown.feeLabel})
+                  Platform Fee (
+                  {feeBreakdown.feeType === "percentage"
+                    ? `${feeBreakdown.feeValue}%`
+                    : `₹${feeBreakdown.feeValue} flat`}
+                  )
                 </span>
                 <span className="text-sky-400 font-semibold">
                   {formatCurrency(feeBreakdown.platformFee)}
                 </span>
               </div>
-              <div
-                className="flex justify-between text-sm pt-2 border-t border-slate-700"
-              >
+              <div className="flex justify-between text-sm pt-2
+                              border-t border-slate-700">
                 <span className="text-white font-bold">Total Amount</span>
                 <span className="text-emerald-400 font-bold text-base">
                   {formatCurrency(feeBreakdown.totalAmount)}
                 </span>
               </div>
             </div>
-
             <div className="mt-3 flex items-center gap-2 text-xs text-slate-400">
               <Shield size={12} color="#94A3B8" />
               Secured by Razorpay • 100% Safe
@@ -684,48 +767,58 @@ function Step3Review({ bookingData, doctor, hospital, feeBreakdown }) {
   );
 }
 
-// ── Main Booking Page ─────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// MAIN BOOKING PAGE
+// ─────────────────────────────────────────────────────────────────────────────
 
 function BookingPageContent() {
-  const router = useRouter();
+  const router       = useRouter();
   const searchParams = useSearchParams();
 
-  const hospitalId = searchParams.get("hospitalId");
-  const doctorId = searchParams.get("doctorId");
+  const hospitalId  = searchParams.get("hospitalId");
+  const doctorId    = searchParams.get("doctorId");
   const defaultType = searchParams.get("type") ?? "offline";
 
-  const [currentStep, setCurrentStep] = useState(0);
-  const [direction, setDirection] = useState("right");
-  const [isLoading, setIsLoading] = useState(true);
+  const [currentStep,  setCurrentStep]  = useState(0);
+  const [direction,    setDirection]    = useState("right");
+  const [isLoading,    setIsLoading]    = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState("");
+  const [error,        setError]        = useState("");
 
-  const [hospital, setHospital] = useState(null);
-  const [doctor, setDoctor] = useState(null);
-  const [userData, setUserData] = useState(null);
+  const [hospital,         setHospital]         = useState(null);
+  const [doctor,           setDoctor]           = useState(null);
+  const [userData,         setUserData]         = useState(null);
   const [existingBookings, setExistingBookings] = useState([]);
   const [unavailableDates, setUnavailableDates] = useState([]);
 
   const [bookingData, setBookingData] = useState({
-    date: null,
-    timeSlot: "",
-    patientName: "",
-    isForSelf: true,
+    date:                null,
+    timeSlot:            "",
+    patientName:         "",
+    isForSelf:           true,
     selectedFamilyIndex: null,
-    newFamilyMember: null,
-    description: "",
-    type: defaultType,
+    newFamilyMember:     null,
+    description:         "",
+    type:                defaultType,
   });
 
-  // Fetch all required data
+  // ── Fetch hospital + doctor + user on mount ─────────────────────────────
   useEffect(() => {
+    if (!hospitalId || !doctorId) {
+      setError("Missing booking parameters. Please go back and try again.");
+      setIsLoading(false);
+      return;
+    }
+
     async function fetchData() {
       setIsLoading(true);
       setError("");
       try {
         const [userRes, hospitalRes] = await Promise.all([
-          fetch("/api/user/profile", { credentials: "include" }),
-          fetch(`/api/user/hospitals/${hospitalId}`, { credentials: "include" }),
+          fetch("/api/user/profile",
+            { credentials: "include" }),
+          fetch(`/api/user/hospitals/${hospitalId}`,
+            { credentials: "include" }),
         ]);
 
         const [userData_, hospitalData] = await Promise.all([
@@ -733,27 +826,24 @@ function BookingPageContent() {
           hospitalRes.json(),
         ]);
 
-        if (!userData_.success) throw new Error("Please log in to book");
+        if (!userData_.success)    throw new Error("Please log in to book");
         if (!hospitalData.success) throw new Error("Hospital not found");
 
         setUserData(userData_.user);
         setHospital(hospitalData.hospital);
 
-        // Find the doctor in hospital's doctors list
         const foundDoctor = hospitalData.hospital.doctors?.find(
           (d) => d.id === doctorId
         );
         if (!foundDoctor) throw new Error("Doctor not found");
         setDoctor(foundDoctor);
 
-        // Set patient name to self by default
         setBookingData((prev) => ({
           ...prev,
           patientName: userData_.user.name,
         }));
 
-        // Fetch doctor's unavailable dates
-        const unavailRes = await fetch(
+        const unavailRes  = await fetch(
           `/api/user/doctor/${doctorId}/unavailable`,
           { credentials: "include" }
         );
@@ -768,48 +858,54 @@ function BookingPageContent() {
       }
     }
 
-    if (hospitalId && doctorId) fetchData();
-    else setError("Missing booking parameters. Please go back and try again.");
+    fetchData();
   }, [hospitalId, doctorId]);
 
-  // Fetch existing bookings when date changes
+  // ── Fetch booked slots when date changes ────────────────────────────────
   useEffect(() => {
-    async function fetchBookings() {
-      if (!bookingData.date || !doctorId) return;
+    if (!bookingData.date || !doctorId) return;
+
+    async function fetchBookedSlots() {
       try {
-        const dateStr = bookingData.date.toISOString().split("T")[0];
-        const res = await fetch(
+        // ── FIX: Use local date parts — not toISOString() ───────────────
+        // toISOString() in IST shifts the date back by 1 day
+        const dateStr = toLocalDateString(bookingData.date);
+
+        console.log("[BookingPage] Fetching slots for date:", dateStr);
+
+        const res  = await fetch(
           `/api/user/booking/slots?doctorId=${doctorId}&date=${dateStr}`,
           { credentials: "include" }
         );
         const data = await res.json();
+
+        console.log("[BookingPage] Slots API response:", data);
+
         if (data.success) {
+          console.log("[BookingPage] Setting existingBookings:", data.bookedSlots);
           setExistingBookings(data.bookedSlots ?? []);
         }
-      } catch {
-        // silent fail
+      } catch (err) {
+        console.error("[BookingPage] fetchBookedSlots error:", err);
       }
     }
-    fetchBookings();
+
+    fetchBookedSlots();
   }, [bookingData.date, doctorId]);
 
   const updateBookingData = useCallback((updates) => {
     setBookingData((prev) => ({ ...prev, ...updates }));
   }, []);
 
-  // Fee breakdown
   const feeBreakdown = doctor?.consultationFee
     ? calculateFee(doctor.consultationFee)
     : null;
 
-  // Step validation
   const canProceed = () => {
-    if (currentStep === 0) {
-      return bookingData.date && bookingData.timeSlot;
-    }
-    if (currentStep === 1) {
+    if (currentStep === 0)
+      return !!(bookingData.date && bookingData.timeSlot);
+    if (currentStep === 1)
       return bookingData.patientName?.trim().length > 0;
-    }
     return true;
   };
 
@@ -824,26 +920,29 @@ function BookingPageContent() {
     setCurrentStep((p) => Math.max(0, p - 1));
   };
 
-  // ── Initiate Payment via Razorpay ────────────────────────────────────────
-
+  // ── Payment ─────────────────────────────────────────────────────────────
   const handlePayment = async () => {
     setIsSubmitting(true);
     setError("");
-
     try {
-      // Step 1: Create booking record + Razorpay order
       const res = await fetch("/api/user/booking", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+        method:      "POST",
+        headers:     { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({
           hospitalId,
           doctorId,
           patientName: bookingData.patientName,
-          date: bookingData.date?.toISOString(),
-          timeSlot: bookingData.timeSlot,
-          type: bookingData.type,
-          description: bookingData.description || null,
+
+          // ── FIX: Send "YYYY-MM-DD" not full ISO string ─────────────────
+          // bookingData.date.toISOString() in IST returns previous day!
+          // e.g. April 25 IST → "2026-04-24T18:30:00.000Z" ❌
+          // toLocalDateString() → "2026-04-25" ✅
+          date: toLocalDateString(bookingData.date),
+
+          timeSlot:        bookingData.timeSlot,
+          type:            bookingData.type,
+          description:     bookingData.description || null,
           newFamilyMember: bookingData.newFamilyMember ?? null,
         }),
       });
@@ -853,60 +952,55 @@ function BookingPageContent() {
 
       const { razorpayOrderId, consultationId, totalAmount } = data;
 
-      // Step 2: Open Razorpay checkout
       const options = {
-        key: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
-        amount: Math.round(totalAmount * 100), // in paise
-        currency: "INR",
-        name: "StatBook",
+        key:         process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
+        amount:      Math.round(totalAmount * 100),
+        currency:    "INR",
+        name:        "StatBook",
         description: `Consultation with Dr. ${doctor?.name}`,
-        order_id: razorpayOrderId,
+        order_id:    razorpayOrderId,
         prefill: {
-          name: userData?.name ?? "",
-          email: userData?.email ?? "",
+          name:    userData?.name  ?? "",
+          email:   userData?.email ?? "",
           contact: userData?.phone ?? "",
         },
         theme: { color: "#0EA5E9" },
         handler: async function (response) {
-          // Step 3: Verify payment
           const verifyRes = await fetch("/api/payments/razorpay", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
+            method:      "POST",
+            headers:     { "Content-Type": "application/json" },
             credentials: "include",
             body: JSON.stringify({
-              razorpay_order_id: response.razorpay_order_id,
+              razorpay_order_id:   response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
+              razorpay_signature:  response.razorpay_signature,
               consultationId,
             }),
           });
-
           const verifyData = await verifyRes.json();
-
           if (verifyData.success) {
             router.push(
               `/booking/success?consultationId=${consultationId}&paymentId=${response.razorpay_payment_id}`
             );
           } else {
-            setError("Payment verification failed. Please contact support.");
+            setError(
+              "Payment verification failed. Please contact support."
+            );
             setIsSubmitting(false);
           }
         },
         modal: {
-          ondismiss: function () {
-            // User closed the modal — handle payment retry
-            handlePaymentFailure(consultationId);
-          },
+          ondismiss: () => handlePaymentFailure(consultationId),
         },
       };
 
       const rzp = new window.Razorpay(options);
-      rzp.on("payment.failed", function () {
-        handlePaymentFailure(consultationId);
-      });
+      rzp.on("payment.failed", () => handlePaymentFailure(consultationId));
       rzp.open();
     } catch (err) {
-      setError(err.message ?? "Failed to initiate payment. Please try again.");
+      setError(
+        err.message ?? "Failed to initiate payment. Please try again."
+      );
       setIsSubmitting(false);
     }
   };
@@ -915,22 +1009,22 @@ function BookingPageContent() {
     setIsSubmitting(false);
     try {
       await fetch("/api/user/booking/retry", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+        method:      "POST",
+        headers:     { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ consultationId }),
+        body:        JSON.stringify({ consultationId }),
       });
-    } catch {
-      // silent
-    }
+    } catch { /* silent */ }
     setError(
       "Payment was not completed. You can retry or the slot will be released automatically."
     );
   };
 
+  // ── Loading ─────────────────────────────────────────────────────────────
   if (isLoading) {
     return (
-      <div className="max-w-2xl mx-auto px-4 py-12 flex flex-col items-center gap-4">
+      <div className="max-w-2xl mx-auto px-4 py-12 flex flex-col
+                      items-center gap-4">
         <RefreshCw size={28} color="#0EA5E9" className="animate-spin" />
         <p className="text-slate-500 text-sm">Loading booking details...</p>
       </div>
@@ -940,12 +1034,14 @@ function BookingPageContent() {
   if (error && !hospital) {
     return (
       <div className="max-w-2xl mx-auto px-4 py-12">
-        <div className="flex flex-col items-center gap-4 p-8 bg-white rounded-3xl border border-red-100">
+        <div className="flex flex-col items-center gap-4 p-8 bg-white
+                        rounded-3xl border border-red-100">
           <AlertCircle size={40} color="#EF4444" className="opacity-70" />
           <p className="text-slate-700 font-semibold text-center">{error}</p>
           <button
             onClick={() => router.back()}
-            className="px-5 py-2.5 rounded-xl text-sm font-semibold text-sky-600 border border-sky-200 hover:bg-sky-50"
+            className="px-5 py-2.5 rounded-xl text-sm font-semibold
+                       text-sky-600 border border-sky-200 hover:bg-sky-50"
           >
             Go Back
           </button>
@@ -961,17 +1057,18 @@ function BookingPageContent() {
       initial="initial"
       animate="animate"
     >
-      {/* Back button */}
+      {/* Back */}
       <motion.button
         onClick={() => router.back()}
         whileHover={{ x: -3 }}
-        className="flex items-center gap-2 text-sm text-slate-500 hover:text-slate-700 mb-6 font-semibold"
+        className="flex items-center gap-2 text-sm text-slate-500
+                   hover:text-slate-700 mb-6 font-semibold"
       >
         <ChevronLeft size={17} />
         Back
       </motion.button>
 
-      {/* Booking header */}
+      {/* Header card */}
       <motion.div
         className="bg-white rounded-2xl p-4 mb-6 flex items-center gap-4"
         style={{ boxShadow: "0 2px 8px rgba(0,0,0,0.06)" }}
@@ -979,11 +1076,16 @@ function BookingPageContent() {
         animate={{ opacity: 1, y: 0 }}
       >
         <div
-          className="w-12 h-12 rounded-xl overflow-hidden flex items-center justify-center text-white font-bold flex-shrink-0"
+          className="w-12 h-12 rounded-xl overflow-hidden flex items-center
+                     justify-center text-white font-bold flex-shrink-0"
           style={{ background: "linear-gradient(135deg, #0EA5E9, #10B981)" }}
         >
           {doctor?.photo ? (
-            <img src={doctor.photo} alt={doctor?.name} className="w-full h-full object-cover" />
+            <img
+              src={doctor.photo}
+              alt={doctor?.name}
+              className="w-full h-full object-cover"
+            />
           ) : (
             doctor?.name?.slice(0, 2).toUpperCase()
           )}
@@ -996,43 +1098,43 @@ function BookingPageContent() {
             {doctor?.specializations?.join(", ")} • {hospital?.name}
           </p>
         </div>
-        <span
-          className={`flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-xl ${
-            bookingData.type === "online"
-              ? "bg-sky-100 text-sky-700"
-              : "bg-amber-100 text-amber-700"
-          }`}
-        >
-          {bookingData.type === "online" ? (
-            <Laptop size={11} />
-          ) : (
-            <Building2 size={11} />
-          )}
+        <span className={`
+          flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-xl
+          ${bookingData.type === "online"
+            ? "bg-sky-100 text-sky-700"
+            : "bg-amber-100 text-amber-700"}
+        `}>
+          {bookingData.type === "online"
+            ? <Laptop size={11} />
+            : <Building2 size={11} />}
           {bookingData.type === "online" ? "Online" : "In-Person"}
         </span>
       </motion.div>
 
-      {/* Step indicator */}
       <StepIndicator currentStep={currentStep} />
 
-      {/* Error */}
+      {/* Error banner */}
       <AnimatePresence>
         {error && (
           <motion.div
-            className="mb-5 flex items-start gap-3 p-4 rounded-xl bg-red-50 border border-red-200"
+            className="mb-5 flex items-start gap-3 p-4 rounded-xl
+                       bg-red-50 border border-red-200"
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
           >
-            <AlertCircle size={16} color="#DC2626" className="flex-shrink-0 mt-0.5" />
-            <div>
-              <p className="text-red-700 text-sm font-semibold">
-                {error}
-              </p>
-            </div>
+            <AlertCircle
+              size={16}
+              color="#DC2626"
+              className="flex-shrink-0 mt-0.5"
+            />
+            <p className="text-red-700 text-sm font-semibold flex-1">
+              {error}
+            </p>
             <button
               onClick={() => setError("")}
-              className="ml-auto text-red-400 hover:text-red-600"
+              className="ml-auto text-red-400 hover:text-red-600
+                         text-lg leading-none"
             >
               ×
             </button>
@@ -1051,9 +1153,13 @@ function BookingPageContent() {
               key="step0"
               custom={direction}
               variants={stepVariants}
-              initial={direction === "right" ? "enterFromRight" : "enterFromLeft"}
+              initial={
+                direction === "right" ? "enterFromRight" : "enterFromLeft"
+              }
               animate="center"
-              exit={direction === "right" ? "exitToLeft" : "exitToRight"}
+              exit={
+                direction === "right" ? "exitToLeft" : "exitToRight"
+              }
             >
               <Step1DateSlot
                 bookingData={bookingData}
@@ -1070,9 +1176,13 @@ function BookingPageContent() {
               key="step1"
               custom={direction}
               variants={stepVariants}
-              initial={direction === "right" ? "enterFromRight" : "enterFromLeft"}
+              initial={
+                direction === "right" ? "enterFromRight" : "enterFromLeft"
+              }
               animate="center"
-              exit={direction === "right" ? "exitToLeft" : "exitToRight"}
+              exit={
+                direction === "right" ? "exitToLeft" : "exitToRight"
+              }
             >
               <Step2Patient
                 bookingData={bookingData}
@@ -1087,9 +1197,13 @@ function BookingPageContent() {
               key="step2"
               custom={direction}
               variants={stepVariants}
-              initial={direction === "right" ? "enterFromRight" : "enterFromLeft"}
+              initial={
+                direction === "right" ? "enterFromRight" : "enterFromLeft"
+              }
               animate="center"
-              exit={direction === "right" ? "exitToLeft" : "exitToRight"}
+              exit={
+                direction === "right" ? "exitToLeft" : "exitToRight"
+              }
             >
               <Step3Review
                 bookingData={bookingData}
@@ -1109,7 +1223,9 @@ function BookingPageContent() {
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.98 }}
             onClick={handleBack}
-            className="flex items-center gap-2 px-5 py-3.5 rounded-2xl text-sm font-bold border border-slate-200 text-slate-600 hover:bg-slate-50"
+            className="flex items-center gap-2 px-5 py-3.5 rounded-2xl
+                       text-sm font-bold border border-slate-200
+                       text-slate-600 hover:bg-slate-50"
           >
             <ChevronLeft size={16} />
             Back
@@ -1122,10 +1238,12 @@ function BookingPageContent() {
             whileTap={{ scale: 0.98 }}
             onClick={handleNext}
             disabled={!canProceed()}
-            className="flex-1 flex items-center justify-center gap-2 py-3.5 rounded-2xl text-sm font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex-1 flex items-center justify-center gap-2 py-3.5
+                       rounded-2xl text-sm font-bold text-white
+                       disabled:opacity-50 disabled:cursor-not-allowed"
             style={{
               background: "linear-gradient(135deg, #0EA5E9, #0284C7)",
-              boxShadow: canProceed()
+              boxShadow:  canProceed()
                 ? "0 4px 16px rgba(14,165,233,0.4)"
                 : "none",
             }}
@@ -1139,10 +1257,12 @@ function BookingPageContent() {
             whileTap={{ scale: 0.98 }}
             onClick={handlePayment}
             disabled={isSubmitting}
-            className="flex-1 flex items-center justify-center gap-2 py-3.5 rounded-2xl text-sm font-bold text-white disabled:opacity-70"
+            className="flex-1 flex items-center justify-center gap-2 py-3.5
+                       rounded-2xl text-sm font-bold text-white
+                       disabled:opacity-70"
             style={{
               background: "linear-gradient(135deg, #10B981, #059669)",
-              boxShadow: "0 4px 16px rgba(16,185,129,0.4)",
+              boxShadow:  "0 4px 16px rgba(16,185,129,0.4)",
             }}
           >
             {isSubmitting ? (
@@ -1153,7 +1273,9 @@ function BookingPageContent() {
             ) : (
               <>
                 <Zap size={16} />
-                Pay {feeBreakdown ? formatCurrency(feeBreakdown.totalAmount) : ""}
+                Pay {feeBreakdown
+                  ? formatCurrency(feeBreakdown.totalAmount)
+                  : ""}
               </>
             )}
           </motion.button>
@@ -1168,8 +1290,8 @@ function BookingPageContent() {
         transition={{ delay: 0.5 }}
       >
         {[
-          { icon: Shield, text: "Secure Payment" },
-          { icon: RefreshCw, text: "Easy Reschedule" },
+          { icon: Shield,       text: "Secure Payment" },
+          { icon: RefreshCw,    text: "Easy Reschedule" },
           { icon: CheckCircle2, text: "Instant Confirmation" },
         ].map((badge) => (
           <div
@@ -1184,6 +1306,10 @@ function BookingPageContent() {
     </motion.div>
   );
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// EXPORT
+// ─────────────────────────────────────────────────────────────────────────────
 
 export default function BookingPage() {
   return (

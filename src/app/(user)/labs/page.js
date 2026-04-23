@@ -18,6 +18,22 @@ import {
 import { formatCurrency } from "@/lib/utils";
 import { calculateFee } from "@/lib/platformFee";
 
+// ── Timezone Helper ───────────────────────────────────────────────────────────
+
+/**
+ * Converts JS Date to "YYYY-MM-DD" using LOCAL date parts.
+ * Avoids UTC shift bug (toISOString gives previous day in IST).
+ * @param {Date} date
+ * @returns {string}
+ */
+function toLocalDateString(date) {
+  if (!date) return "";
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 // ── Animation Variants ────────────────────────────────────────────────────────
 
 const pageVariants = {
@@ -72,7 +88,6 @@ function TestCard({ test, lab, isInCart, onAdd, onRemove, index }) {
         </p>
       )}
 
-      {/* Features */}
       <div className="flex flex-wrap items-center gap-2 mb-3">
         <div className="flex items-center gap-1 text-xs text-slate-500">
           <Clock size={10} color="#94A3B8" />
@@ -92,7 +107,6 @@ function TestCard({ test, lab, isInCart, onAdd, onRemove, index }) {
         )}
       </div>
 
-      {/* Add/Remove button */}
       {isInCart ? (
         <motion.button
           whileHover={{ scale: 1.02 }}
@@ -109,9 +123,7 @@ function TestCard({ test, lab, isInCart, onAdd, onRemove, index }) {
           whileTap={{ scale: 0.98 }}
           onClick={() => onAdd({ test, lab })}
           className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold text-white"
-          style={{
-            background: "linear-gradient(135deg, #10B981, #059669)",
-          }}
+          style={{ background: "linear-gradient(135deg, #10B981, #059669)" }}
         >
           <Plus size={14} />
           Add to Cart
@@ -124,8 +136,8 @@ function TestCard({ test, lab, isInCart, onAdd, onRemove, index }) {
 // ── Cart Sidebar ──────────────────────────────────────────────────────────────
 
 function CartSidebar({ isOpen, items, onClose, onRemove, onCheckout }) {
-  const totalAmount = items.reduce((sum, item) => sum + item.test.price, 0);
-  const feeBreakdown = items.length > 0 ? calculateFee(totalAmount) : null;
+  const totalBase    = items.reduce((sum, item) => sum + item.test.price, 0);
+  const feeBreakdown = items.length > 0 ? calculateFee(totalBase) : null;
 
   return (
     <AnimatePresence>
@@ -210,17 +222,22 @@ function CartSidebar({ isOpen, items, onClose, onRemove, onCheckout }) {
             {/* Footer */}
             {items.length > 0 && feeBreakdown && (
               <div className="flex-shrink-0 border-t border-slate-100 p-4">
-                {/* Fee breakdown */}
                 <div className="space-y-2 mb-4">
                   <div className="flex justify-between text-sm">
                     <span className="text-slate-500">Subtotal</span>
+                    {/* ✅ FIX: baseFee not baseAmount */}
                     <span className="font-semibold text-slate-800">
-                      {formatCurrency(feeBreakdown.baseAmount)}
+                      {formatCurrency(feeBreakdown.baseFee)}
                     </span>
                   </div>
                   <div className="flex justify-between text-sm">
                     <span className="text-slate-500">
-                      Platform Fee ({feeBreakdown.feeLabel})
+                      {/* ✅ FIX: build label from feeType + feeValue */}
+                      Platform Fee (
+                      {feeBreakdown.feeType === "percentage"
+                        ? `${feeBreakdown.feeValue}%`
+                        : `₹${feeBreakdown.feeValue} flat`}
+                      )
                     </span>
                     <span className="font-semibold text-sky-600">
                       {formatCurrency(feeBreakdown.platformFee)}
@@ -261,16 +278,16 @@ function CartSidebar({ isOpen, items, onClose, onRemove, onCheckout }) {
 
 function LabCheckoutModal({ isOpen, items, onClose }) {
   const router = useRouter();
-  const [visitType, setVisitType] = useState("lab");
-  const [selectedDate, setSelectedDate] = useState("");
-  const [selectedTime, setSelectedTime] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState("");
 
-  const totalAmount = items.reduce((s, i) => s + i.test.price, 0);
-  const feeBreakdown = calculateFee(totalAmount);
+  const [visitType,     setVisitType]     = useState("lab");
+  const [selectedDate,  setSelectedDate]  = useState("");
+  const [selectedTime,  setSelectedTime]  = useState("");
+  const [isSubmitting,  setIsSubmitting]  = useState(false);
+  const [error,         setError]         = useState("");
 
-  // Check if all tests in cart support home visit
+  const totalBase    = items.reduce((s, i) => s + i.test.price, 0);
+  const feeBreakdown = calculateFee(totalBase);
+
   const supportsHomeVisit = items.every((item) => item.test.homeVisit);
 
   const TIME_OPTIONS = [
@@ -278,6 +295,24 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
     "11:00 AM", "12:00 PM", "1:00 PM", "2:00 PM",
     "3:00 PM", "4:00 PM", "5:00 PM", "6:00 PM",
   ];
+
+  /**
+   * Converts "1:00 PM" → "13:00:00"
+   * Fixed for edge cases: 12:00 PM = 12, 12:00 AM = 00
+   */
+  function convertTo24h(time12h) {
+    const [timePart, modifier] = time12h.trim().split(" ");
+    let [hours, minutes]       = timePart.split(":");
+    hours = parseInt(hours, 10);
+
+    if (modifier === "AM") {
+      hours = hours === 12 ? 0 : hours;
+    } else {
+      hours = hours === 12 ? 12 : hours + 12;
+    }
+
+    return `${String(hours).padStart(2, "0")}:${minutes}:00`;
+  }
 
   const handleConfirm = async () => {
     if (!selectedDate || !selectedTime) {
@@ -289,50 +324,53 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
     setError("");
 
     try {
-      // Create one order per test (or combine — depends on business logic)
-      // For simplicity, create one order for the first test
       const firstItem = items[0];
 
       const res = await fetch("/api/user/labs/order", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+        method:      "POST",
+        headers:     { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({
-          labId: firstItem.lab.id,
-          testId: firstItem.test.id,
+          labId:     firstItem.lab.id,
+          testId:    firstItem.test.id,
           visitType,
-          date: new Date(`${selectedDate}T${convertTo24h(selectedTime)}`).toISOString(),
+          // ✅ FIX: Send "YYYY-MM-DD" not ISO string — timezone safe
+          date: selectedDate,
+          time: selectedTime,
         }),
       });
 
       const data = await res.json();
       if (!data.success) throw new Error(data.error);
 
-      // Open Razorpay
+      // ── Open Razorpay ──────────────────────────────────────────────────
       const options = {
-        key: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
-        amount: Math.round(feeBreakdown.totalAmount * 100),
-        currency: "INR",
-        name: "StatBook",
-        description: `Lab Test Booking`,
-        order_id: data.razorpayOrderId,
-        theme: { color: "#10B981" },
+        key:         process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
+        amount:      Math.round(data.totalAmount * 100),
+        currency:    "INR",
+        name:        "StatBook",
+        description: `Lab Test: ${firstItem.test.name}`,
+        order_id:    data.razorpayOrderId,
+        theme:       { color: "#10B981" },
         handler: async function (response) {
           const verifyRes = await fetch("/api/payments/razorpay/lab", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
+            method:      "POST",
+            headers:     { "Content-Type": "application/json" },
             credentials: "include",
             body: JSON.stringify({
-              razorpay_order_id: response.razorpay_order_id,
+              razorpay_order_id:   response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
-              orderId: data.orderId,
+              razorpay_signature:  response.razorpay_signature,
+              orderId:             data.orderId,
             }),
           });
           const verifyData = await verifyRes.json();
           if (verifyData.success) {
             onClose();
-            router.push(`/home?labBooked=true`);
+            router.push("/home?labBooked=true");
+          } else {
+            setError("Payment verification failed. Please contact support.");
+            setIsSubmitting(false);
           }
         },
         modal: {
@@ -341,20 +379,16 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
       };
 
       const rzp = new window.Razorpay(options);
+      rzp.on("payment.failed", () => {
+        setError("Payment failed. Please try again.");
+        setIsSubmitting(false);
+      });
       rzp.open();
     } catch (err) {
       setError(err.message ?? "Failed to book. Please try again.");
       setIsSubmitting(false);
     }
   };
-
-  function convertTo24h(time12h) {
-    const [time, modifier] = time12h.split(" ");
-    let [hours, minutes] = time.split(":");
-    if (hours === "12") hours = "00";
-    if (modifier === "PM") hours = String(parseInt(hours, 10) + 12);
-    return `${hours.padStart(2, "0")}:${minutes}:00`;
-  }
 
   return (
     <AnimatePresence>
@@ -395,6 +429,7 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
               </div>
 
               <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                {/* Error */}
                 {error && (
                   <div className="flex items-center gap-2 p-3 rounded-xl bg-red-50 border border-red-200">
                     <AlertCircle size={14} color="#DC2626" />
@@ -410,39 +445,35 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
                   <div className="grid grid-cols-2 gap-3">
                     <button
                       onClick={() => setVisitType("lab")}
-                      className={`flex flex-col items-center gap-2 p-4 rounded-2xl border-2 transition-all ${
-                        visitType === "lab"
+                      className={`
+                        flex flex-col items-center gap-2 p-4 rounded-2xl border-2 transition-all
+                        ${visitType === "lab"
                           ? "border-emerald-500 bg-emerald-50"
-                          : "border-slate-200 hover:border-emerald-300"
-                      }`}
+                          : "border-slate-200 hover:border-emerald-300"}
+                      `}
                     >
                       <Building2
                         size={24}
                         color={visitType === "lab" ? "#10B981" : "#94A3B8"}
                       />
-                      <p
-                        className={`text-sm font-bold ${
-                          visitType === "lab"
-                            ? "text-emerald-700"
-                            : "text-slate-600"
-                        }`}
-                      >
+                      <p className={`text-sm font-bold ${
+                        visitType === "lab" ? "text-emerald-700" : "text-slate-600"
+                      }`}>
                         Visit Lab
                       </p>
                     </button>
 
                     <button
-                      onClick={() =>
-                        supportsHomeVisit && setVisitType("home")
-                      }
+                      onClick={() => supportsHomeVisit && setVisitType("home")}
                       disabled={!supportsHomeVisit}
-                      className={`flex flex-col items-center gap-2 p-4 rounded-2xl border-2 transition-all ${
-                        !supportsHomeVisit
+                      className={`
+                        flex flex-col items-center gap-2 p-4 rounded-2xl border-2 transition-all
+                        ${!supportsHomeVisit
                           ? "border-slate-100 bg-slate-50 opacity-50 cursor-not-allowed"
                           : visitType === "home"
                           ? "border-sky-500 bg-sky-50"
-                          : "border-slate-200 hover:border-sky-300"
-                      }`}
+                          : "border-slate-200 hover:border-sky-300"}
+                      `}
                     >
                       <Home
                         size={24}
@@ -455,15 +486,13 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
                         }
                       />
                       <div className="text-center">
-                        <p
-                          className={`text-sm font-bold ${
-                            !supportsHomeVisit
-                              ? "text-slate-300"
-                              : visitType === "home"
-                              ? "text-sky-700"
-                              : "text-slate-600"
-                          }`}
-                        >
+                        <p className={`text-sm font-bold ${
+                          !supportsHomeVisit
+                            ? "text-slate-300"
+                            : visitType === "home"
+                            ? "text-sky-700"
+                            : "text-slate-600"
+                        }`}>
                           Home Visit
                         </p>
                         {!supportsHomeVisit && (
@@ -484,7 +513,7 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
                   <input
                     type="date"
                     value={selectedDate}
-                    min={new Date().toISOString().split("T")[0]}
+                    min={toLocalDateString(new Date())}
                     onChange={(e) => setSelectedDate(e.target.value)}
                     className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-300"
                   />
@@ -500,11 +529,12 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
                       <button
                         key={time}
                         onClick={() => setSelectedTime(time)}
-                        className={`py-2 rounded-xl text-xs font-semibold border transition-all ${
-                          selectedTime === time
+                        className={`
+                          py-2 rounded-xl text-xs font-semibold border transition-all
+                          ${selectedTime === time
                             ? "border-emerald-500 bg-emerald-50 text-emerald-700"
-                            : "border-slate-200 text-slate-600 hover:border-emerald-300"
-                        }`}
+                            : "border-slate-200 text-slate-600 hover:border-emerald-300"}
+                        `}
                       >
                         {time}
                       </button>
@@ -512,22 +542,17 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
                   </div>
                 </div>
 
-                {/* Summary */}
+                {/* Order Summary */}
                 <div
                   className="p-4 rounded-2xl"
-                  style={{
-                    background: "linear-gradient(135deg, #0F172A, #1E293B)",
-                  }}
+                  style={{ background: "linear-gradient(135deg, #0F172A, #1E293B)" }}
                 >
                   <p className="text-slate-400 text-xs font-bold uppercase tracking-wider mb-3">
                     Order Summary
                   </p>
                   <div className="space-y-2 mb-3">
                     {items.map((item) => (
-                      <div
-                        key={item.test.id}
-                        className="flex justify-between text-sm"
-                      >
+                      <div key={item.test.id} className="flex justify-between text-sm">
                         <span className="text-slate-400 truncate max-w-[180px]">
                           {item.test.name}
                         </span>
@@ -539,7 +564,14 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
                   </div>
                   <div className="border-t border-slate-700 pt-2 space-y-1">
                     <div className="flex justify-between text-xs">
-                      <span className="text-slate-400">Platform Fee</span>
+                      <span className="text-slate-400">
+                        {/* ✅ FIX: build label from feeType + feeValue */}
+                        Platform Fee (
+                        {feeBreakdown.feeType === "percentage"
+                          ? `${feeBreakdown.feeValue}%`
+                          : `₹${feeBreakdown.feeValue} flat`}
+                        )
+                      </span>
                       <span className="text-sky-400">
                         {formatCurrency(feeBreakdown.platformFee)}
                       </span>
@@ -568,9 +600,7 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
                   onClick={handleConfirm}
                   disabled={isSubmitting}
                   className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold text-white disabled:opacity-60"
-                  style={{
-                    background: "linear-gradient(135deg, #10B981, #059669)",
-                  }}
+                  style={{ background: "linear-gradient(135deg, #10B981, #059669)" }}
                 >
                   {isSubmitting ? (
                     <RefreshCw size={14} className="animate-spin" />
@@ -594,7 +624,6 @@ function LabCheckoutModal({ isOpen, items, onClose }) {
 
 function LabCard({ lab, cartItems, onAdd, onRemove, index }) {
   const [isExpanded, setIsExpanded] = useState(false);
-
   const labCartItems = cartItems.filter((c) => c.lab.id === lab.id);
 
   return (
@@ -606,13 +635,11 @@ function LabCard({ lab, cartItems, onAdd, onRemove, index }) {
       className="bg-white rounded-2xl overflow-hidden border border-slate-100"
       style={{ boxShadow: "0 2px 8px rgba(0,0,0,0.06)" }}
     >
-      {/* Lab header */}
       <div
         className="p-5 cursor-pointer hover:bg-slate-50 transition-colors"
         onClick={() => setIsExpanded((p) => !p)}
       >
         <div className="flex items-center gap-4">
-          {/* Lab logo */}
           <div
             className="w-14 h-14 rounded-2xl flex-shrink-0 overflow-hidden flex items-center justify-center text-white font-bold text-lg"
             style={{ background: "linear-gradient(135deg, #10B981, #059669)" }}
@@ -623,7 +650,6 @@ function LabCard({ lab, cartItems, onAdd, onRemove, index }) {
               lab.name?.slice(0, 2).toUpperCase()
             )}
           </div>
-
           <div className="flex-1 min-w-0">
             <h3 className="font-bold text-slate-800">{lab.name}</h3>
             <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-0.5">
@@ -634,7 +660,6 @@ function LabCard({ lab, cartItems, onAdd, onRemove, index }) {
               {lab.tests?.length ?? 0} tests available
             </p>
           </div>
-
           <div className="flex flex-col items-end gap-2">
             {labCartItems.length > 0 && (
               <span
@@ -653,7 +678,6 @@ function LabCard({ lab, cartItems, onAdd, onRemove, index }) {
         </div>
       </div>
 
-      {/* Tests list */}
       <AnimatePresence>
         {isExpanded && (
           <motion.div
@@ -697,21 +721,21 @@ function LabCard({ lab, cartItems, onAdd, onRemove, index }) {
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function LabsPage() {
-  const [labs, setLabs] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [cartItems, setCartItems] = useState([]);
-  const [isCartOpen, setIsCartOpen] = useState(false);
-  const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+  const [labs,            setLabs]            = useState([]);
+  const [isLoading,       setIsLoading]       = useState(true);
+  const [error,           setError]           = useState("");
+  const [searchQuery,     setSearchQuery]     = useState("");
+  const [cartItems,       setCartItems]       = useState([]);
+  const [isCartOpen,      setIsCartOpen]      = useState(false);
+  const [isCheckoutOpen,  setIsCheckoutOpen]  = useState(false);
 
   const fetchLabs = useCallback(async () => {
     setIsLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/user/labs", {
+      const res  = await fetch("/api/user/labs", {
         credentials: "include",
-        cache: "no-store",
+        cache:       "no-store",
       });
       const data = await res.json();
       if (!data.success) throw new Error(data.error);
@@ -723,9 +747,7 @@ export default function LabsPage() {
     }
   }, []);
 
-  useEffect(() => {
-    fetchLabs();
-  }, [fetchLabs]);
+  useEffect(() => { fetchLabs(); }, [fetchLabs]);
 
   const handleAddToCart = useCallback(({ test, lab }) => {
     setCartItems((prev) => {
@@ -838,9 +860,12 @@ export default function LabsPage() {
         </div>
         <button
           onClick={fetchLabs}
-          className="p-2.5 rounded-xl border border-slate-200 text-slate-500"
+          className="p-2.5 rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50"
         >
-          <RefreshCw size={15} className={isLoading ? "animate-spin" : ""} />
+          <RefreshCw
+            size={15}
+            className={isLoading ? "animate-spin" : ""}
+          />
         </button>
       </div>
 
@@ -879,9 +904,7 @@ export default function LabsPage() {
       ) : filteredLabs.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 bg-white rounded-3xl border border-slate-100">
           <FlaskConical size={48} className="opacity-20 mb-4" color="#94A3B8" />
-          <p className="text-lg font-semibold text-slate-500">
-            No labs found
-          </p>
+          <p className="text-lg font-semibold text-slate-500">No labs found</p>
           <p className="text-sm text-slate-400 mt-1">
             {searchQuery
               ? "Try adjusting your search"
